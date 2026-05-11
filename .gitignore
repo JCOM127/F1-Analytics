@@ -1,0 +1,25 @@
+.env
+report/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.coverage
+htmlcov/
+dist/
+*.egg-info/
+.DS_Store
+
+# FastF1 local cache
+fastf1_cache/
+/tmp/
+
+# SageMaker
+gold/plots/*.png
+
+# Grafana local data
+viz/grafana-data/
+
+# AWS SAM build artifacts
+.aws-sam/
+samconfig.toml

@@ -1,0 +1,42 @@
+{
+  "Comment": "F1 Analytics — Bronze ingestion. Fans out to one Lambda per session in parallel.",
+  "StartAt": "IngestAllSessions",
+  "States": {
+    "IngestAllSessions": {
+      "Type": "Map",
+      "ItemsPath": "$.sessions",
+      "MaxConcurrency": 5,
+      "Iterator": {
+        "StartAt": "ExtractSession",
+        "States": {
+          "ExtractSession": {
+            "Type": "Task",
+            "Resource": "${SessionExtractorFunctionArn}",
+            "Retry": [
+              {
+                "ErrorEquals": ["States.TaskFailed", "Lambda.ServiceException"],
+                "IntervalSeconds": 10,
+                "MaxAttempts": 3,
+                "BackoffRate": 2.0
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": ["States.ALL"],
+                "Next": "SessionFailed",
+                "ResultPath": "$.error"
+              }
+            ],
+            "End": true
+          },
+          "SessionFailed": {
+            "Type": "Pass",
+            "Comment": "Log failure and continue — one bad session does not abort the full run",
+            "End": true
+          }
+        }
+      },
+      "End": true
+    }
+  }
+}

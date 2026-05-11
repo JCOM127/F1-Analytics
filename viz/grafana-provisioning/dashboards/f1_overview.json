@@ -1,0 +1,335 @@
+{
+  "__inputs": [
+    {
+      "name": "DS_F1_ATHENA",
+      "label": "F1-Athena",
+      "type": "datasource",
+      "pluginId": "grafana-athena-datasource"
+    }
+  ],
+  "title": "F1 Analytics — Race Intelligence",
+  "uid": "f1-analytics-main",
+  "version": 204,
+  "schemaVersion": 39,
+  "refresh": "",
+  "time": { "from": "now-1y", "to": "now" },
+  "timepicker": { "hidden": true },
+  "templating": {
+    "list": [
+      {
+        "name": "year",
+        "label": "Season",
+        "type": "query",
+        "datasource": { "type": "grafana-athena-datasource", "uid": "DS_F1_ATHENA" },
+        "query": {
+          "connectionArgs": {
+            "catalog": "AwsDataCatalog",
+            "database": "f1_silver",
+            "region": "us-east-1"
+          },
+          "format": 1,
+          "rawSQL": "SELECT DISTINCT CAST(year AS VARCHAR) FROM f1_silver.laps_clean ORDER BY 1 DESC"
+        },
+        "current": { "text": "2024", "value": "2024" },
+        "refresh": 1
+      },
+      {
+        "name": "event",
+        "label": "Grand Prix",
+        "type": "query",
+        "datasource": { "type": "grafana-athena-datasource", "uid": "DS_F1_ATHENA" },
+        "query": {
+          "connectionArgs": {
+            "catalog": "AwsDataCatalog",
+            "database": "f1_silver",
+            "region": "us-east-1"
+          },
+          "format": 1,
+          "rawSQL": "SELECT DISTINCT event FROM f1_silver.laps_clean WHERE CAST(year AS VARCHAR) = '$year' ORDER BY 1"
+        },
+        "refresh": 2
+      },
+      {
+        "name": "driver",
+        "label": "Driver",
+        "type": "query",
+        "datasource": { "type": "grafana-athena-datasource", "uid": "DS_F1_ATHENA" },
+        "query": {
+          "connectionArgs": {
+            "catalog": "AwsDataCatalog",
+            "database": "f1_silver",
+            "region": "us-east-1"
+          },
+          "format": 1,
+          "rawSQL": "SELECT DISTINCT \"Driver\" FROM f1_silver.laps_clean WHERE CAST(year AS VARCHAR) = '$year' AND event = '$event' ORDER BY 1"
+        },
+        "multi": false,
+        "refresh": 2
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Race Position — $driver Lap by Lap",
+      "description": "Position per lap for the selected driver. Y-axis inverted: 1st at top.",
+      "type": "xychart",
+      "gridPos": { "x": 0, "y": 0, "w": 24, "h": 10 },
+      "datasource": { "type": "grafana-athena-datasource", "uid": "DS_F1_ATHENA" },
+      "targets": [
+        {
+          "connectionArgs": {
+            "catalog": "AwsDataCatalog",
+            "database": "f1_silver",
+            "region": "us-east-1"
+          },
+          "format": 1,
+          "refId": "A",
+          "rawSQL": "SELECT '$driver' AS \"Driver\", CAST(\"LapNumber\" AS DOUBLE) AS \"Lap\", CAST(\"Position\" AS DOUBLE) AS \"Position\" FROM f1_silver.laps_clean WHERE CAST(year AS VARCHAR) = '$year' AND event = '$event' AND \"Driver\" = '$driver' ORDER BY \"LapNumber\""
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0,
+          "color": { "mode": "palette-classic" },
+          "custom": {
+            "show": "points+lines",
+            "pointSize": { "fixed": 10 },
+            "pointShape": "circle",
+            "pointStrokeWidth": 1,
+            "fillOpacity": 50,
+            "lineWidth": 2,
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "axisColorMode": "text",
+            "axisBorderShow": false,
+            "scaleDistribution": { "type": "linear" },
+            "axisCenteredZero": false,
+            "hideFrom": { "tooltip": false, "viz": false, "legend": false }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [{ "value": null, "color": "green" }, { "value": 80, "color": "red" }]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "Position" },
+            "properties": [
+              { "id": "displayName", "value": "$driver" }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "seriesMapping": "auto",
+        "mapping": "auto",
+        "series": [],
+        "dims": { "frame": 0, "x": "Lap", "exclude": ["Driver"] },
+        "tooltip": { "mode": "multi", "sort": "none", "hideZeros": false },
+        "legend": { "showLegend": true, "displayMode": "list", "placement": "bottom", "calcs": [] }
+      },
+      "transformations": []
+    },
+    {
+      "id": 2,
+      "title": "Driver Stint Clusters (K-Means K=5)",
+      "description": "Each point = one driver stint across all races. Color = driving style cluster. X = avg tyre life (laps), Y = avg lap time (s). Upper-left = short aggressive stints, lower-right = long conservative stints.",
+      "type": "xychart",
+      "gridPos": { "x": 0, "y": 10, "w": 12, "h": 16 },
+      "datasource": { "type": "grafana-athena-datasource", "uid": "DS_F1_ATHENA" },
+      "targets": [
+        {
+          "connectionArgs": {
+            "catalog": "AwsDataCatalog",
+            "database": "f1_gold",
+            "region": "us-east-1"
+          },
+          "format": 1,
+          "refId": "A",
+          "rawSQL": "SELECT CAST(avg_tyrelife AS DOUBLE) AS \"Avg Tyre Life (laps)\", CASE WHEN cluster_name = 'cluster_0' THEN CAST(avg_laptime AS DOUBLE) / 1000000000.0 END AS \"cluster_0\", CASE WHEN cluster_name = 'cluster_1' THEN CAST(avg_laptime AS DOUBLE) / 1000000000.0 END AS \"cluster_1\", CASE WHEN cluster_name = 'cluster_2' THEN CAST(avg_laptime AS DOUBLE) / 1000000000.0 END AS \"cluster_2\", CASE WHEN cluster_name = 'cluster_3' THEN CAST(avg_laptime AS DOUBLE) / 1000000000.0 END AS \"cluster_3\", CASE WHEN cluster_name = 'cluster_4' THEN CAST(avg_laptime AS DOUBLE) / 1000000000.0 END AS \"cluster_4\" FROM f1_gold.viz_ready WHERE avg_laptime IS NOT NULL AND cluster_name IN ('cluster_0','cluster_1','cluster_2','cluster_3','cluster_4')"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "show": "points",
+            "pointSize": { "fixed": 6 },
+            "pointShape": "circle",
+            "pointStrokeWidth": 1,
+            "fillOpacity": 60,
+            "lineWidth": 0,
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "axisColorMode": "text",
+            "axisBorderShow": false,
+            "scaleDistribution": { "type": "linear" },
+            "axisCenteredZero": false,
+            "hideFrom": { "tooltip": false, "viz": false, "legend": false }
+          },
+          "decimals": 3,
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "Avg Tyre Life (laps)" },
+            "properties": [
+              { "id": "decimals", "value": 1 },
+              { "id": "custom.axisLabel", "value": "Avg Tyre Life (laps)" }
+            ]
+          },
+          {
+            "matcher": { "id": "byRegexp", "options": "cluster_.*" },
+            "properties": [
+              { "id": "decimals", "value": 3 },
+              { "id": "custom.axisLabel", "value": "Avg Lap Time (s)" }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "seriesMapping": "auto",
+        "mapping": "auto",
+        "series": [],
+        "dims": { "x": "Avg Tyre Life (laps)", "exclude": [] },
+        "tooltip": { "mode": "multi", "sort": "none", "hideZeros": false },
+        "legend": { "showLegend": true, "displayMode": "list", "placement": "bottom", "calcs": [] }
+      },
+      "transformations": []
+    },
+    {
+      "id": 3,
+      "title": "Lap Time — Lap by Lap",
+      "description": "Lap time in seconds for the selected driver.",
+      "type": "xychart",
+      "gridPos": { "x": 12, "y": 10, "w": 12, "h": 8 },
+      "datasource": { "type": "grafana-athena-datasource", "uid": "DS_F1_ATHENA" },
+      "targets": [
+        {
+          "connectionArgs": {
+            "catalog": "AwsDataCatalog",
+            "database": "f1_silver",
+            "region": "us-east-1"
+          },
+          "format": 1,
+          "rawSQL": "SELECT CAST(\"LapNumber\" AS DOUBLE) AS \"Lap\", CAST(\"LapTime\" AS DOUBLE) / 1000000000.0 AS \"Lap Time (s)\" FROM f1_silver.laps_features WHERE CAST(year AS VARCHAR) = '$year' AND event = '$event' AND \"Driver\" = '$driver' AND \"LapTime\" IS NOT NULL ORDER BY \"LapNumber\""
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "show": "points+lines",
+            "lineWidth": 2,
+            "pointSize": { "fixed": 5 },
+            "pointShape": "circle",
+            "pointStrokeWidth": 1,
+            "fillOpacity": 30,
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "axisColorMode": "text",
+            "axisBorderShow": false,
+            "scaleDistribution": { "type": "linear" },
+            "axisCenteredZero": false,
+            "hideFrom": { "tooltip": false, "viz": false, "legend": false }
+          },
+          "decimals": 2,
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "Lap" },
+            "properties": [
+              { "id": "decimals", "value": 0 },
+              { "id": "unit", "value": "short" },
+              { "id": "custom.axisLabel", "value": "Lap" }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Lap Time (s)" },
+            "properties": [
+              { "id": "unit", "value": "short" },
+              { "id": "decimals", "value": 2 },
+              { "id": "custom.axisLabel", "value": "Lap Time (s)" },
+              { "id": "color", "value": { "fixedColor": "#457b9d", "mode": "fixed" } }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "seriesMapping": "auto",
+        "mapping": "auto",
+        "series": [],
+        "dims": { "x": "Lap", "exclude": [] },
+        "tooltip": { "mode": "multi", "sort": "none", "hideZeros": false },
+        "legend": { "showLegend": true, "displayMode": "list", "placement": "bottom", "calcs": [] }
+      }
+    },
+    {
+      "id": 4,
+      "title": "Tyre Degradation Delta — Lap by Lap",
+      "description": "Delta versus the previous lap in seconds. Higher positive values mean the lap got slower.",
+      "type": "xychart",
+      "gridPos": { "x": 12, "y": 18, "w": 12, "h": 8 },
+      "datasource": { "type": "grafana-athena-datasource", "uid": "DS_F1_ATHENA" },
+      "targets": [
+        {
+          "connectionArgs": {
+            "catalog": "AwsDataCatalog",
+            "database": "f1_silver",
+            "region": "us-east-1"
+          },
+          "format": 1,
+          "rawSQL": "SELECT CAST(\"LapNumber\" AS DOUBLE) AS \"Lap\", CAST(deltadeg AS DOUBLE) / 1000000000.0 AS \"Tyre Deg Delta (s)\" FROM f1_silver.laps_features WHERE CAST(year AS VARCHAR) = '$year' AND event = '$event' AND \"Driver\" = '$driver' AND deltadeg IS NOT NULL ORDER BY \"LapNumber\""
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "show": "points+lines",
+            "lineWidth": 2,
+            "pointSize": { "fixed": 5 },
+            "pointShape": "circle",
+            "pointStrokeWidth": 1,
+            "fillOpacity": 30,
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "axisColorMode": "text",
+            "axisBorderShow": false,
+            "scaleDistribution": { "type": "linear" },
+            "axisCenteredZero": false,
+            "hideFrom": { "tooltip": false, "viz": false, "legend": false }
+          },
+          "decimals": 2,
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "Lap" },
+            "properties": [
+              { "id": "decimals", "value": 0 },
+              { "id": "unit", "value": "short" },
+              { "id": "custom.axisLabel", "value": "Lap" }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Tyre Deg Delta (s)" },
+            "properties": [
+              { "id": "unit", "value": "short" },
+              { "id": "decimals", "value": 2 },
+              { "id": "custom.axisLabel", "value": "Tyre Deg Delta (s)" },
+              { "id": "color", "value": { "fixedColor": "#e63946", "mode": "fixed" } }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "seriesMapping": "auto",
+        "mapping": "auto",
+        "series": [],
+        "dims": { "x": "Lap", "exclude": [] },
+        "tooltip": { "mode": "multi", "sort": "none", "hideZeros": false },
+        "legend": { "showLegend": true, "displayMode": "list", "placement": "bottom", "calcs": [] }
+      }
+    }
+  ]
+}

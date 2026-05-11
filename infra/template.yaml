@@ -1,0 +1,197 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: F1 Analytics — Bronze ingestion Lambda + Step Functions orchestrator
+
+Parameters:
+  S3Bucket:
+    Type: String
+    Default: f1-analytics-730335643393
+  LabRoleArn:
+    Type: String
+    Default: arn:aws:iam::730335643393:role/LabRole
+  EcrImageUri:
+    Type: String
+    Description: ECR image URI for the session extractor (set after docker push)
+
+Globals:
+  Function:
+    Timeout: 600       # 10 min — FastF1 worst-case download
+    MemorySize: 3008   # ~1.7 vCPU — FastF1 is CPU+memory hungry during parquet serialization
+    Environment:
+      Variables:
+        S3_BUCKET: !Ref S3Bucket
+        FASTF1_CACHE: /tmp/fastf1_cache
+        POWERTOOLS_LOG_LEVEL: INFO
+
+Resources:
+
+  # ── Bronze Lambda ──────────────────────────────────────────────────────────
+  SessionExtractorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: f1-analytics-session-extractor
+      PackageType: Image
+      ImageUri: !Ref EcrImageUri
+      Role: !Ref LabRoleArn
+      EphemeralStorage:
+        Size: 2048   # FastF1 cache needs headroom beyond default 512MB /tmp
+
+  # ── Step Functions ─────────────────────────────────────────────────────────
+  BronzeOrchestratorLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/states/f1-analytics-bronze-ingest
+      RetentionInDays: 7
+
+  BronzeOrchestrator:
+    Type: AWS::StepFunctions::StateMachine
+    Properties:
+      StateMachineName: f1-analytics-bronze-ingest
+      StateMachineType: EXPRESS
+      RoleArn: !Ref LabRoleArn
+      LoggingConfiguration:
+        Level: ALL
+        IncludeExecutionData: true
+        Destinations:
+          - CloudWatchLogsLogGroup:
+              LogGroupArn: !GetAtt BronzeOrchestratorLogGroup.Arn
+      DefinitionString: !Sub
+        - |
+          {
+            "Comment": "F1 Analytics — Bronze ingestion",
+            "StartAt": "IngestAllSessions",
+            "States": {
+              "IngestAllSessions": {
+                "Type": "Map",
+                "ItemsPath": "$.sessions",
+                "MaxConcurrency": 5,
+                "Iterator": {
+                  "StartAt": "ExtractSession",
+                  "States": {
+                    "ExtractSession": {
+                      "Type": "Task",
+                      "Resource": "${LambdaArn}",
+                      "Retry": [
+                        {
+                          "ErrorEquals": ["States.TaskFailed", "Lambda.ServiceException"],
+                          "IntervalSeconds": 10,
+                          "MaxAttempts": 3,
+                          "BackoffRate": 2.0
+                        }
+                      ],
+                      "Catch": [
+                        {
+                          "ErrorEquals": ["States.ALL"],
+                          "Next": "SessionFailed",
+                          "ResultPath": "$.error"
+                        }
+                      ],
+                      "End": true
+                    },
+                    "SessionFailed": {
+                      "Type": "Pass",
+                      "End": true
+                    }
+                  }
+                },
+                "End": true
+              }
+            }
+          }
+        - LambdaArn: !GetAtt SessionExtractorFunction.Arn
+
+  # ── Glue Catalog ───────────────────────────────────────────────────────────
+  GlueDatabaseBronze:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: f1_bronze
+        Description: Raw F1 lap data from FastF1 API
+
+  GlueDatabaseSilver:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: f1_silver
+        Description: Engineered F1 features (filtered, OHE, deltadeg, stint-level aggregates)
+
+  GlueDatabaseGold:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: f1_gold
+        Description: K-Means driver cluster predictions
+
+  GlueCrawlerBronze:
+    Type: AWS::Glue::Crawler
+    Properties:
+      Name: f1-bronze-crawler
+      Role: !Ref LabRoleArn
+      DatabaseName: f1_bronze
+      Targets:
+        S3Targets:
+          - Path: !Sub s3://${S3Bucket}/bronze/
+      SchemaChangePolicy:
+        UpdateBehavior: UPDATE_IN_DATABASE
+        DeleteBehavior: DEPRECATE_IN_DATABASE
+      RecrawlPolicy:
+        RecrawlBehavior: CRAWL_EVERYTHING
+
+  # ── Glue SparkML job ──────────────────────────────────────────────────────
+  GlueKMeansJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: f1-kmeans-clustering
+      Role: !Ref LabRoleArn
+      GlueVersion: "4.0"
+      Command:
+        Name: glueetl
+        ScriptLocation: !Sub s3://${S3Bucket}/glue-scripts/cluster_stints.py
+        PythonVersion: "3"
+      DefaultArguments:
+        "--S3_BUCKET": !Ref S3Bucket
+        "--MODE": "eval"
+        "--K": "3"
+        "--enable-glue-datacatalog": "true"
+        "--job-bookmark-option": "job-bookmark-disable"
+      ExecutionProperty:
+        MaxConcurrentRuns: 1
+      WorkerType: G.1X
+      NumberOfWorkers: 2
+
+  GlueCrawlerSilverClusters:
+    Type: AWS::Glue::Crawler
+    Properties:
+      Name: f1-silver-clusters-crawler
+      Role: !Ref LabRoleArn
+      DatabaseName: f1_silver
+      Targets:
+        S3Targets:
+          - Path: !Sub s3://${S3Bucket}/silver/driver_clusters/
+      SchemaChangePolicy:
+        UpdateBehavior: UPDATE_IN_DATABASE
+        DeleteBehavior: DEPRECATE_IN_DATABASE
+
+  GlueCrawlerGold:
+    Type: AWS::Glue::Crawler
+    Properties:
+      Name: f1-gold-crawler
+      Role: !Ref LabRoleArn
+      DatabaseName: f1_gold
+      Targets:
+        S3Targets:
+          - Path: !Sub s3://${S3Bucket}/gold/
+      SchemaChangePolicy:
+        UpdateBehavior: UPDATE_IN_DATABASE
+        DeleteBehavior: DEPRECATE_IN_DATABASE
+
+Outputs:
+  SessionExtractorArn:
+    Value: !GetAtt SessionExtractorFunction.Arn
+  StateMachineArn:
+    Value: !Ref BronzeOrchestrator
+  StateMachineName:
+    Value: f1-analytics-bronze-ingest
